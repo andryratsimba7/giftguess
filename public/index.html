@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GiftGuess 🎁</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>🎁 GiftGuess</h1>
+  <div id="app"></div>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const app = document.getElementById('app');
+const saved = JSON.parse(localStorage.getItem('giftguess') || 'null');
+let joined = false;
+let state = null;
+let error = '';
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'onclick') e.onclick = v; else if (k === 'class') e.className = v; else e[k] = v;
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function join(name, word) {
+  socket.emit('player:join', { name, word, token: saved && saved.name === name ? saved.token : undefined }, (res) => {
+    if (res.error) { error = res.error; return render(); }
+    localStorage.setItem('giftguess', JSON.stringify({ name, token: res.token }));
+    joined = true; error = ''; render();
+  });
+}
+
+function resume() {
+  if (!saved) return;
+  socket.emit('player:resume', saved, (res) => { if (!res.error) { joined = true; render(); } });
+}
+socket.on('connect', resume);
+socket.on('state', (s) => { state = s; render(); });
+
+function render() {
+  app.replaceChildren();
+  if (!joined) return renderJoin();
+  if (!state) return;
+  const me = state.players.find((p) => p.id === state.me);
+  if (!me) { joined = false; return renderJoin(); }
+  const card = el('div', { class: 'card' });
+  app.append(card);
+
+  if (state.phase === 'lobby') {
+    card.append(el('h2', {}, `Bienvenue ${me.name} !`),
+      el('p', {}, 'Ton cadeau idéal :'),
+      el('div', { class: 'word' }, state.myWord),
+      el('p', { class: 'muted' }, `${state.players.filter((p) => p.hasWord).length} joueur(s) prêt(s). En attente de l'animateur…`));
+    const input = el('input', { placeholder: 'Changer mon mot', maxLength: 40 });
+    card.append(input, el('button', { class: 'secondary', onclick: () => { socket.emit('player:updateWord', input.value); input.value = ''; } }, 'Modifier'));
+  } else if (state.phase === 'voting') {
+    const c = state.current;
+    card.append(el('p', { class: 'muted' }, `Mot ${c.index + 1} / ${c.total}`), el('div', { class: 'word' }, c.word));
+    if (c.isMine) {
+      card.append(el('p', {}, "C'est ton mot 🤫 garde ton air innocent !"));
+    } else {
+      card.append(el('p', {}, 'À qui appartient ce mot ?'));
+      const box = el('div', { class: 'choices' });
+      for (const p of state.players.filter((x) => x.id !== state.me)) {
+        box.append(el('button', { class: c.myVote === p.id ? 'sel' : '', onclick: () => socket.emit('player:vote', p.id) }, p.name));
+      }
+      card.append(box);
+    }
+  } else if (state.phase === 'reveal') {
+    const c = state.current;
+    card.append(el('p', { class: 'muted' }, `Mot ${c.index + 1} / ${c.total}`), el('div', { class: 'word' }, c.word));
+    card.append(c.owner ? el('div', { class: 'owner' }, `🎁 ${c.owner.name}`) : el('p', {}, 'Suspense… 🥁'));
+    if (c.owner && !c.isMine) card.append(el('p', {}, c.myVote === c.owner.id ? '✅ Bien joué !' : '❌ Raté'));
+  } else {
+    renderLeaderboard(card, state.leaderboard, state.me);
+    return;
+  }
+  if (state.leaderboard) renderLeaderboard(app, state.leaderboard, state.me);
+}
+
+function renderLeaderboard(parent, lb, meId) {
+  const t = el('table');
+  t.append(el('tr', {}, el('th', {}, '#'), el('th', {}, 'Joueur'), el('th', {}, 'Pts')));
+  lb.forEach((p, i) => t.append(el('tr', {}, el('td', {}, String(i + 1)), el('td', {}, p.name + (p.id === meId ? ' (moi)' : '')), el('td', {}, String(p.points)))));
+  parent.append(el('div', { class: 'card' }, el('h2', {}, '🏆 Classement'), t));
+}
+
+function renderJoin() {
+  const name = el('input', { placeholder: 'Ton prénom', maxLength: 24, value: saved ? saved.name : '' });
+  const word = el('input', { placeholder: 'Ton cadeau de Noël idéal (un mot)', maxLength: 40 });
+  app.append(el('div', { class: 'card' },
+    el('h2', {}, 'Rejoindre la partie'), name, word,
+    el('div', { class: 'err' }, error),
+    el('button', { onclick: () => join(name.value.trim(), word.value.trim()) }, 'Je participe !')));
+}
+render();
+</script>
+</body>
+</html>

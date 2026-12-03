@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GiftGuess – Animateur</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="host">
+<main>
+  <h1>🎄 GiftGuess – Animateur</h1>
+  <div id="app"></div>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const app = document.getElementById('app');
+let state = null;
+let authed = false;
+let loginError = '';
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'onclick') e.onclick = v; else if (k === 'class') e.className = v; else e[k] = v;
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function login(key) {
+  socket.emit('host:login', key, (ok) => {
+    authed = ok; loginError = ok ? '' : 'Clé incorrecte';
+    if (ok) sessionStorage.setItem('hostKey', key);
+    render();
+  });
+}
+socket.on('connect', () => { const k = sessionStorage.getItem('hostKey'); if (k) login(k); });
+socket.on('state', (s) => { state = s; render(); });
+
+const emit = (ev, arg) => socket.emit(ev, arg);
+
+function render() {
+  app.replaceChildren();
+  if (!authed || !state || !state.host) {
+    const key = el('input', { type: 'password', placeholder: 'Clé animateur' });
+    key.onkeydown = (e) => { if (e.key === 'Enter') login(key.value); };
+    return app.append(el('div', { class: 'card' }, key, el('div', { class: 'err' }, loginError), el('button', { onclick: () => login(key.value) }, 'Entrer')));
+  }
+  const players = state.players;
+  const card = el('div', { class: 'card' });
+  app.append(card);
+
+  if (state.phase === 'lobby') {
+    const joinUrl = location.origin + '/';
+    card.append(el('h2', {}, 'Les joueurs rejoignent sur :'), el('div', { class: 'word' }, joinUrl),
+      el('img', { alt: 'QR code', src: 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=' + encodeURIComponent(joinUrl) }));
+    const chips = el('div', { class: 'chips' });
+    for (const p of players) {
+      chips.append(el('span', { class: 'chip' + (p.hasWord ? ' ok' : '') + (p.online ? '' : ' off'), title: 'Cliquer pour exclure', onclick: () => confirm('Exclure ' + p.name + ' ?') && emit('host:kick', p.id) }, (p.hasWord ? '✓ ' : '') + p.name));
+    }
+    card.append(el('h2', {}, `${players.length} joueur(s)`), chips,
+      el('button', { disabled: players.length < 2, onclick: () => emit('host:start') }, 'Lancer les votes ▶'),
+      players.length < 2 ? el('p', { class: 'muted' }, 'Minimum 2 joueurs.') : '');
+  } else if (state.phase === 'voting') {
+    const c = state.current;
+    const eligible = players.length - 1;
+    card.append(el('p', { class: 'muted' }, `Mot ${c.index + 1} / ${c.total}`), el('div', { class: 'word' }, c.word),
+      el('p', {}, `${c.voteCount} / ${eligible} votes`),
+      el('div', { class: 'bar', style: `width:${Math.min(100, (c.voteCount / Math.max(1, eligible)) * 100)}%` }),
+      el('button', { class: 'secondary', disabled: c.index === 0, onclick: () => emit('host:prev') }, '◀ Précédent'),
+      el('button', { onclick: () => emit('host:next') }, c.index === c.total - 1 ? 'Passer aux révélations 🥁' : 'Mot suivant ▶'));
+  } else if (state.phase === 'reveal') {
+    const c = state.current;
+    card.append(el('p', { class: 'muted' }, `Mot ${c.index + 1} / ${c.total}`), el('div', { class: 'word' }, c.word));
+    const names = Object.fromEntries(players.map((p) => [p.id, p.name]));
+    const tally = el('div', { class: 'chips' });
+    for (const [id, n] of Object.entries(c.tally || {}).sort((a, b) => b[1] - a[1])) tally.append(el('span', { class: 'chip' }, `${names[id]} : ${n} vote(s)`));
+    card.append(tally);
+    card.append(c.owner ? el('div', { class: 'owner' }, `🎁 ${c.owner.name}`) : el('p', {}, 'Qui est-ce ? 🥁'));
+    const last = c.index === c.total - 1;
+    card.append(el('button', { onclick: () => emit('host:next') }, !c.owner ? 'Révéler 🎁' : last ? 'Résultats finaux 🏆' : 'Mot suivant ▶'));
+  } else {
+    card.append(el('h2', {}, '🏆 Résultats finaux'));
+    const t = el('table');
+    state.leaderboard.forEach((p, i) => t.append(el('tr', {}, el('td', {}, ['🥇', '🥈', '🥉'][i] || String(i + 1)), el('td', {}, p.name), el('td', {}, `${p.points} pts`), el('td', { class: 'muted' }, `${p.correct} trouvé(s), ${p.fooled} piégé(s)`))));
+    card.append(t);
+    card.append(el('button', { class: 'secondary', onclick: () => confirm('Tout réinitialiser ?') && emit('host:reset') }, 'Nouvelle partie'));
+  }
+  if (state.phase === 'reveal' && state.leaderboard) {
+    const t = el('table');
+    state.leaderboard.forEach((p, i) => t.append(el('tr', {}, el('td', {}, String(i + 1)), el('td', {}, p.name), el('td', {}, `${p.points} pts`))));
+    app.append(el('div', { class: 'card' }, el('h2', {}, 'Classement provisoire'), t));
+  }
+}
+render();
+</script>
+</body>
+</html>
